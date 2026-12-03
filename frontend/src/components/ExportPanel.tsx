@@ -35,7 +35,9 @@ export function ExportPanel() {
       anchor.href = url;
       anchor.download = `weather-${start}-${end}.csv`;
       anchor.click();
-      URL.revokeObjectURL(url);
+      // Revoking straight after click() can cancel the download before the
+      // browser has started reading the blob, so give it a moment.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (err) {
       setError(err instanceof Error ? err.message : "export failed");
     } finally {

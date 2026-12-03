@@ -18,11 +18,11 @@ from app.readings import (
     as_utc,
     compass_point,
     counts_outage_rain,
-    dew_point_c,
-    feels_like_c,
+    derived_conditions,
     rain_total,
     round_or_none,
     wind_direction,
+    window_rain,
 )
 from app.schemas import HistoryPoint, HistoryResponse, HomeAssistantPayload, LatestReading, WindowSummary
 
@@ -152,19 +152,12 @@ async def get_window_summary(
     end = datetime.now(timezone.utc)
     start = end - timedelta(hours=hours)
     row = await database.fetch_window_stats(start, end, carry_in=counts_outage_rain(hours))
-
-    rain_mm: float | None = None
-    if row["rain_first_mm"] is not None and row["rain_last_mm"] is not None:
-        # The reset-aware total only ever climbs, so last minus first is the
-        # rain that fell inside the window.
-        rain_mm = round_or_none(row["rain_last_mm"] - row["rain_first_mm"], 2)
-
     return WindowSummary(
         start=start,
         end=end,
         temperature_c_min=round_or_none(row["temperature_c_min"], 1),
         temperature_c_max=round_or_none(row["temperature_c_max"], 1),
-        rain_mm=rain_mm,
+        rain_mm=window_rain(row),
     )
 
 
@@ -210,10 +203,7 @@ async def export_csv(
 
 
 async def _rain_in_last(database: Database, now: datetime, span: timedelta, *, carry_in: bool = False) -> float | None:
-    row = await database.fetch_window_stats(now - span, now, carry_in=carry_in)
-    if row["rain_first_mm"] is None or row["rain_last_mm"] is None:
-        return None
-    return round_or_none(row["rain_last_mm"] - row["rain_first_mm"], 2)
+    return window_rain(await database.fetch_window_stats(now - span, now, carry_in=carry_in))
 
 
 @router.get("/ha", response_model=HomeAssistantPayload, summary="Flat JSON for Home Assistant RESTful sensors")
@@ -224,26 +214,22 @@ async def get_home_assistant_payload(database: Database = Depends(get_database))
 
     decoded = json.loads(row["decoded_data"])
     rain_baseline = await database.fetch_rain_baseline_mm()
-    temperature, humidity, wind = decoded.get("temperature_c"), decoded.get("humidity"), decoded.get("wind_avg_km_h")
+    dew_point, feels_like = derived_conditions(decoded)
     wind_dir = decoded.get("wind_dir_deg")
     now = datetime.now(timezone.utc)
     observed_at = as_utc(datetime.fromisoformat(row["timestamp"]))
     return HomeAssistantPayload(
-        temperature_c=temperature,
-        humidity=humidity,
+        temperature_c=decoded.get("temperature_c"),
+        humidity=decoded.get("humidity"),
         wind_dir_deg=wind_dir,
-        wind_avg_km_h=wind,
+        wind_avg_km_h=decoded.get("wind_avg_km_h"),
         wind_max_km_h=decoded.get("wind_max_km_h"),
         rain_mm=round_or_none(adjust_rain(rain_total(decoded), rain_baseline), 2),
         battery_ok=decoded.get("battery_ok"),
         updated_at=row["timestamp"],
         wind_compass=compass_point(wind_dir) if wind_dir is not None else None,
-        dew_point_c=round_or_none(dew_point_c(temperature, humidity), 1) if temperature is not None and humidity is not None else None,
-        feels_like_c=(
-            round_or_none(feels_like_c(temperature, humidity, wind), 1)
-            if temperature is not None and humidity is not None and wind is not None
-            else None
-        ),
+        dew_point_c=dew_point,
+        feels_like_c=feels_like,
         rain_last_hour_mm=await _rain_in_last(database, now, timedelta(hours=1)),
         rain_24h_mm=await _rain_in_last(database, now, timedelta(hours=24), carry_in=True),
         reading_age_seconds=max(0, int((now - observed_at).total_seconds())),

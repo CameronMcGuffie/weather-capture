@@ -25,11 +25,11 @@ from app.readings import (
     bucket_rain,
     compass_point,
     counts_outage_rain,
-    dew_point_c,
-    feels_like_c,
+    derived_conditions,
     rain_total,
     round_or_none,
     wind_direction,
+    window_rain,
 )
 from app.schemas import (
     OpenClawCurrent,
@@ -127,12 +127,6 @@ def _stat(row: Mapping[str, Any], prefix: str, digits: int) -> Stat:
 
 
 def _build_window(label: str, hours: int, start: datetime, end: datetime, row: Mapping[str, Any]) -> OpenClawWindow:
-    rain_mm: float | None = None
-    if row["rain_first_mm"] is not None and row["rain_last_mm"] is not None:
-        # The reset-aware total only ever climbs, so last minus first is the
-        # rain that fell inside the window.
-        rain_mm = round_or_none(row["rain_last_mm"] - row["rain_first_mm"], 2)
-
     wind_from_deg, wind_from = wind_direction(row["wind_dir_sin"], row["wind_dir_cos"])
     return OpenClawWindow(
         window=label,
@@ -146,7 +140,7 @@ def _build_window(label: str, hours: int, start: datetime, end: datetime, row: M
         wind_gust_max_km_h=round_or_none(row["wind_gust_max_km_h"], 1),
         wind_from_deg=wind_from_deg,
         wind_from=wind_from,
-        rain_mm=rain_mm,
+        rain_mm=window_rain(row),
     )
 
 
@@ -185,7 +179,7 @@ async def get_snapshot(
         observed_at = as_utc(datetime.fromisoformat(latest["timestamp"]))
         baseline = await database.fetch_rain_baseline_mm()
         wind_from_deg = decoded.get("wind_dir_deg")
-        temperature, humidity, wind = decoded.get("temperature_c"), decoded.get("humidity"), decoded.get("wind_avg_km_h")
+        dew_point, feels_like = derived_conditions(decoded)
         model = decoded.get("model")
         sensor_id = str(decoded["id"]) if decoded.get("id") is not None else None
         battery_ok = None if decoded.get("battery_ok") is None else bool(decoded["battery_ok"])
@@ -197,16 +191,8 @@ async def get_snapshot(
             wind_gust_km_h=decoded.get("wind_max_km_h"),
             wind_from_deg=wind_from_deg,
             wind_from=compass_point(wind_from_deg) if wind_from_deg is not None else None,
-            feels_like_c=(
-                round_or_none(feels_like_c(temperature, humidity, wind), 1)
-                if temperature is not None and humidity is not None and wind is not None
-                else None
-            ),
-            dew_point_c=(
-                round_or_none(dew_point_c(temperature, humidity), 1)
-                if temperature is not None and humidity is not None
-                else None
-            ),
+            feels_like_c=feels_like,
+            dew_point_c=dew_point,
             rain_since_tracking_began_mm=round_or_none(adjust_rain(rain_total(decoded), baseline), 2),
             uv=decoded.get("uv"),
             uvi=decoded.get("uvi"),

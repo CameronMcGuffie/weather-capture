@@ -7,8 +7,9 @@ from __future__ import annotations
 import json
 import statistics
 import time
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -16,7 +17,7 @@ from app.config import Settings, get_settings
 from app.database import WIND_BIN_EDGES_KM_H, Database
 from app.dependencies import get_database, get_ingestion_manager
 from app.ingestion import RTL433Manager
-from app.readings import as_utc, bucket_rain, compass_point, dew_point_c, feels_like_c, rain_total, round_or_none
+from app.readings import as_utc, bucket_rain, compass_point, derived_conditions, rain_total, window_rain
 from app.schemas import (
     HealthHour,
     NowResponse,
@@ -52,10 +53,7 @@ def _parse_stamp(value: str) -> datetime:
 
 
 async def _rain_between(database: Database, start: datetime, end: datetime, *, carry_in: bool = False) -> float | None:
-    row = await database.fetch_window_stats(start, end, carry_in=carry_in)
-    if row["rain_first_mm"] is None or row["rain_last_mm"] is None:
-        return None
-    return round_or_none(row["rain_last_mm"] - row["rain_first_mm"], 2)
+    return window_rain(await database.fetch_window_stats(start, end, carry_in=carry_in))
 
 
 @router.get("/now", response_model=NowResponse, summary="Derived current conditions: feels-like, dew point, trends, rain status")
@@ -65,13 +63,7 @@ async def get_now(database: Database = Depends(get_database)) -> NowResponse:
         raise HTTPException(status_code=404, detail="no readings recorded yet")
 
     decoded = json.loads(latest["decoded_data"])
-    temperature, humidity, wind = decoded.get("temperature_c"), decoded.get("humidity"), decoded.get("wind_avg_km_h")
-    dew_point = round_or_none(dew_point_c(temperature, humidity), 1) if temperature is not None and humidity is not None else None
-    feels_like = (
-        round_or_none(feels_like_c(temperature, humidity, wind), 1)
-        if temperature is not None and humidity is not None and wind is not None
-        else None
-    )
+    dew_point, feels_like = derived_conditions(decoded)
 
     now = datetime.now(timezone.utc)
     earlier_end = now - timedelta(hours=_TREND_HOURS)
@@ -242,7 +234,7 @@ async def get_records(
             month_mm = round(sum(value for value, day in known if day.startswith(this_month)), 1)
             total_mm = round(sum(value for value, _ in known), 1)
 
-    def record(row, digits: int) -> PeriodExtreme:
+    def record(row: Mapping[str, Any], digits: int) -> PeriodExtreme:
         if row["value"] is None:
             return PeriodExtreme()
         return PeriodExtreme(value=round(row["value"], digits), at=_parse_stamp(row["timestamp"]))

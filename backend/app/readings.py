@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
@@ -81,6 +81,25 @@ def feels_like_c(temperature_c: float, humidity: float, wind_km_h: float) -> flo
     lower, so on a breezy day this reads a touch warm."""
     vapour_pressure = humidity / 100.0 * 6.105 * math.exp(17.27 * temperature_c / (237.7 + temperature_c))
     return temperature_c + 0.33 * vapour_pressure - 0.70 * (wind_km_h / 3.6) - 4.00
+
+
+def derived_conditions(decoded: Mapping[str, Any]) -> tuple[float | None, float | None]:
+    """(dew point, feels-like) for a stored reading, each rounded to 0.1 °C,
+    or None where the reading lacks a measurement it needs."""
+    temperature, humidity, wind = decoded.get("temperature_c"), decoded.get("humidity"), decoded.get("wind_avg_km_h")
+    if temperature is None or humidity is None:
+        return None, None
+    dew_point = round_or_none(dew_point_c(temperature, humidity), 1)
+    feels_like = None if wind is None else round(feels_like_c(temperature, humidity, wind), 1)
+    return dew_point, feels_like
+
+
+def window_rain(stats: Mapping[str, Any]) -> float | None:
+    """Rain that fell inside a window, from its fetch_window_stats row. The
+    reset-aware total only ever climbs, so it's the last total less the first."""
+    if stats["rain_first_mm"] is None or stats["rain_last_mm"] is None:
+        return None
+    return round(stats["rain_last_mm"] - stats["rain_first_mm"], 2)
 
 
 def counts_outage_rain(hours: float) -> bool:

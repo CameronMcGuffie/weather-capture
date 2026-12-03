@@ -5,6 +5,7 @@ import contextlib
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import Enum
@@ -38,6 +39,25 @@ def _strip_control_chars(text: str) -> str:
     # contains a raw control byte (the JSON spec requires them \u-escaped
     # inside string values), so this can't affect real data.
     return _CONTROL_CHARS_RE.sub("", text)
+
+
+async def _iter_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
+    """Lines from the stream, skipping any too long for its buffer.
+
+    Iterating a StreamReader directly raises on a line longer than its limit
+    (64 KiB), which would tear down and restart an otherwise-healthy rtl_433
+    over one burst of noise. readline() has already thrown the oversized
+    data away by the time it raises, so reading simply carries on.
+    """
+    while True:
+        try:
+            line = await stream.readline()
+        except ValueError:
+            logger.debug("discarding an rtl_433 line longer than the stream buffer")
+            continue
+        if not line:
+            return
+        yield line
 
 
 def _reject_non_finite_constant(token: str) -> float:
@@ -96,11 +116,14 @@ class RTL433Manager:
         self._stopping = True
         self._stop_event.set()
         if self._process is not None and self._process.returncode is None:
-            self._process.terminate()
+            # It can exit between the check and the signal, which raises.
+            with contextlib.suppress(ProcessLookupError):
+                self._process.terminate()
             try:
                 await asyncio.wait_for(self._process.wait(), timeout=10)
             except asyncio.TimeoutError:
-                self._process.kill()
+                with contextlib.suppress(ProcessLookupError):
+                    self._process.kill()
         if self._task is not None:
             await self._task
         self.state.status = IngestionStatus.STOPPED
@@ -189,11 +212,12 @@ class RTL433Manager:
                     self._settings.watchdog_timeout_seconds,
                 )
                 if self._process is not None and self._process.returncode is None:
-                    self._process.kill()
+                    with contextlib.suppress(ProcessLookupError):
+                        self._process.kill()
                 return
 
     async def _consume_stdout(self, stream: asyncio.StreamReader) -> None:
-        async for line in stream:
+        async for line in _iter_lines(stream):
             text = _strip_control_chars(line.decode("utf-8", errors="replace").strip())
             if not text:
                 continue
@@ -203,7 +227,7 @@ class RTL433Manager:
         # rtl_433's own device/tuner diagnostics and errors (e.g. a USB
         # dongle dropping out) show up here — surfaced at INFO so they're
         # visible in the container logs by default, not just with LOG_LEVEL=debug.
-        async for line in stream:
+        async for line in _iter_lines(stream):
             text = _strip_control_chars(line.decode("utf-8", errors="replace").strip())
             if text:
                 logger.info("rtl_433: %s", text)

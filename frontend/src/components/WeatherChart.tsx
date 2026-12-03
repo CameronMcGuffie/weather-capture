@@ -149,8 +149,11 @@ export function WeatherChart() {
       try {
         if (compareWeeks) {
           const nowMs = Date.now();
-          const currentStartMs = nowMs - COMPARE_SLOTS * HOUR_MS;
-          const previousStartMs = nowMs - 2 * COMPARE_SLOTS * HOUR_MS;
+          // Start on the hour, so each slot is exactly one of the server's
+          // hourly buckets: otherwise the first bucket falls before slot 0
+          // and is dropped, and every point plots part of an hour early.
+          const currentStartMs = (Math.floor(nowMs / HOUR_MS) - (COMPARE_SLOTS - 1)) * HOUR_MS;
+          const previousStartMs = currentStartMs - COMPARE_SLOTS * HOUR_MS;
 
           const [current, previous] = await Promise.all([
             fetchHistory("custom", new Date(currentStartMs), new Date(nowMs)),
