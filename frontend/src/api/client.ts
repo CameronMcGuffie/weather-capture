@@ -13,8 +13,13 @@ import type {
   WindRoseResponse,
 } from "../types";
 
+// Every request is a poll that repeats on a timer, so a server that stops
+// answering would otherwise pile up hung requests and leave the dashboard
+// showing stale data with no error. Abort and report instead.
+const REQUEST_TIMEOUT_MS = 15_000;
+
 async function request<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetch(path, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`request to ${path} failed with status ${response.status}`);
   }

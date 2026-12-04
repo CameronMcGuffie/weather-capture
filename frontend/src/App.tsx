@@ -53,7 +53,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-950 px-4 py-8 sm:px-8">
-      <div className="mx-auto max-w-6xl space-y-6">
+      <main className="mx-auto max-w-6xl space-y-6">
         <header className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="text-2xl font-bold text-slate-50">Weather Station</h1>
@@ -143,7 +143,7 @@ export default function App() {
         </div>
 
         <ExportPanel />
-      </div>
+      </main>
     </div>
   );
 }
